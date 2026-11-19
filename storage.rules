@@ -1,0 +1,183 @@
+
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    // =========================================
+    // COMMON HELPERS
+    // =========================================
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function activeAdmin() {
+      return signedIn()
+        && firestore.exists(
+          /databases/(default)/documents/platformAdmins/$(request.auth.uid)
+        )
+        && firestore.get(
+          /databases/(default)/documents/platformAdmins/$(request.auth.uid)
+        ).data.adminStatus == "ACTIVE";
+    }
+
+    function activeResidence(residenceId) {
+      return firestore.exists(
+        /databases/(default)/documents/residences/$(residenceId)
+      )
+      && firestore.get(
+        /databases/(default)/documents/residences/$(residenceId)
+      ).data.status == "ACTIVE";
+    }
+
+    function activeMember(residenceId) {
+      return signedIn()
+        && activeResidence(residenceId)
+        && firestore.exists(
+          /databases/(default)/documents/residences/$(residenceId)/members/$(request.auth.uid)
+        )
+        && firestore.get(
+          /databases/(default)/documents/residences/$(residenceId)/members/$(request.auth.uid)
+        ).data.membershipStatus == "ACTIVE";
+    }
+
+    function isHC(residenceId) {
+      return activeMember(residenceId)
+        && firestore.get(
+          /databases/(default)/documents/residences/$(residenceId)/members/$(request.auth.uid)
+        ).data.role == "HOUSE_COMMUNITY";
+    }
+
+    function isAssignedBlockLeader(residenceId, blockId) {
+      return activeMember(residenceId)
+        && firestore.get(
+          /databases/(default)/documents/residences/$(residenceId)/members/$(request.auth.uid)
+        ).data.role == "BLOCK_LEADER"
+        && firestore.get(
+          /databases/(default)/documents/residences/$(residenceId)/members/$(request.auth.uid)
+        ).data.blockId == blockId;
+    }
+
+    function validImage() {
+      return request.resource != null
+        && request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|png|webp)');
+    }
+
+    function validEvidence() {
+  return request.resource != null
+    && request.resource.size < 10 * 1024 * 1024
+    && (
+      request.resource.contentType.matches('image/(jpeg|png|webp)')
+      || request.resource.contentType == 'application/pdf'
+    );
+}
+
+    // =========================================
+    // RESIDENCE VERIFICATION EVIDENCE
+    // =========================================
+
+    match /verificationApplications/{applicationId}/evidence/{fileName} {
+
+      function ownsApplication() {
+        return signedIn()
+          && firestore.exists(
+            /databases/(default)/documents/verificationApplications/$(applicationId)
+          )
+          && firestore.get(
+            /databases/(default)/documents/verificationApplications/$(applicationId)
+          ).data.applicantId == request.auth.uid;
+      }
+
+      allow read: if activeAdmin() || ownsApplication();
+
+      allow create: if ownsApplication()
+        && validEvidence();
+
+      allow update, delete: if false;
+    }
+
+    // =========================================
+    // MAINTENANCE REPORT PHOTOGRAPHS
+    // =========================================
+
+    match /residences/{residenceId}/reports/{reportId}/images/{fileName} {
+
+      function reportExists() {
+        return firestore.exists(
+          /databases/(default)/documents/residences/$(residenceId)/reports/$(reportId)
+        );
+      }
+
+      function reportBlockId() {
+        return firestore.get(
+          /databases/(default)/documents/residences/$(residenceId)/reports/$(reportId)
+        ).data.blockId;
+      }
+
+      allow read: if activeAdmin()
+        || (
+          reportExists()
+          && (
+            isHC(residenceId)
+            || isAssignedBlockLeader(residenceId, reportBlockId())
+          )
+        );
+
+      allow create: if reportExists()
+        && validImage()
+        && (
+          isHC(residenceId)
+          || isAssignedBlockLeader(residenceId, reportBlockId())
+        );
+
+      allow update, delete: if false;
+    }
+
+    // =========================================
+    // REPORT UPDATE ATTACHMENTS
+    // =========================================
+
+    match /residences/{residenceId}/reports/{reportId}/updates/{updateId}/{fileName} {
+
+      function reportExists() {
+        return firestore.exists(
+          /databases/(default)/documents/residences/$(residenceId)/reports/$(reportId)
+        );
+      }
+
+      function reportBlockId() {
+        return firestore.get(
+          /databases/(default)/documents/residences/$(residenceId)/reports/$(reportId)
+        ).data.blockId;
+      }
+
+      allow read: if activeAdmin()
+        || (
+          reportExists()
+          && (
+            isHC(residenceId)
+            || isAssignedBlockLeader(residenceId, reportBlockId())
+          )
+        );
+
+      allow create: if reportExists()
+        && validImage()
+        && (
+          isHC(residenceId)
+          || isAssignedBlockLeader(residenceId, reportBlockId())
+        );
+
+      allow update, delete: if false;
+    }
+
+    // =========================================
+    // DEFAULT DENY
+    // =========================================
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,276 @@
+
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================
+    // AUTHENTICATION AND ADMINISTRATOR HELPERS
+    // =========================================
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function verifiedEmail() {
+      return signedIn()
+        && request.auth.token.email_verified == true;
+    }
+
+    function isPlatformAdmin() {
+      return signedIn()
+        && exists(
+          /databases/$(database)/documents/platformAdmins/$(request.auth.uid)
+        )
+        && get(
+          /databases/$(database)/documents/platformAdmins/$(request.auth.uid)
+        ).data.adminStatus == "ACTIVE";
+    }
+
+    function residenceIsActive(residenceId) {
+      return exists(
+        /databases/$(database)/documents/residences/$(residenceId)
+      )
+      && get(
+        /databases/$(database)/documents/residences/$(residenceId)
+      ).data.status == "ACTIVE";
+    }
+
+    // =========================================
+    // MEMBERSHIP HELPERS
+    // =========================================
+
+    function memberExists(residenceId) {
+      return signedIn()
+        && exists(
+          /databases/$(database)/documents/residences/$(residenceId)/members/$(request.auth.uid)
+        );
+    }
+
+    function activeMember(residenceId) {
+      return residenceIsActive(residenceId)
+        && memberExists(residenceId)
+        && get(
+          /databases/$(database)/documents/residences/$(residenceId)/members/$(request.auth.uid)
+        ).data.membershipStatus == "ACTIVE";
+    }
+
+    function isHCMember(residenceId) {
+      return activeMember(residenceId)
+        && get(
+          /databases/$(database)/documents/residences/$(residenceId)/members/$(request.auth.uid)
+        ).data.role == "HOUSE_COMMUNITY";
+    }
+
+    function isHCOfficeBearer(residenceId) {
+      return isHCMember(residenceId)
+        && get(
+          /databases/$(database)/documents/residences/$(residenceId)/members/$(request.auth.uid)
+        ).data.memberType == "OFFICE_BEARER";
+    }
+
+    function isBlockLeader(residenceId) {
+      return activeMember(residenceId)
+        && get(
+          /databases/$(database)/documents/residences/$(residenceId)/members/$(request.auth.uid)
+        ).data.role == "BLOCK_LEADER";
+    }
+
+    function isAssignedBlockLeader(residenceId, blockId) {
+      return isBlockLeader(residenceId)
+        && get(
+          /databases/$(database)/documents/residences/$(residenceId)/members/$(request.auth.uid)
+        ).data.blockId == blockId;
+    }
+
+    // =========================================
+    // REPORT ACCESS
+    // =========================================
+
+    function canReadReport(residenceId, blockId) {
+      return isPlatformAdmin()
+        || isHCMember(residenceId)
+        || isAssignedBlockLeader(residenceId, blockId);
+    }
+
+    // =========================================
+    // USER PROFILES
+    // =========================================
+
+    match /users/{userId} {
+
+      // A user can only read their own profile.
+      allow read: if signedIn()
+        && request.auth.uid == userId;
+
+      // Profile creation is handled exclusively by
+      // the trusted createVerifiedUserProfile function.
+      // Admin SDK operations bypass these client rules.
+      allow create: if false;
+
+      // Users may update limited personal details.
+      // University email, personal email, verification
+      // status and account status cannot be changed here.
+      allow update: if verifiedEmail()
+        && request.auth.uid == userId
+        && request.resource.data.diff(resource.data)
+          .affectedKeys()
+          .hasOnly([
+            "fullName",
+            "studentNumber",
+            "phoneNumber",
+            "updatedAt"
+          ])
+        && request.resource.data.updatedAt == request.time;
+
+      allow delete: if false;
+    }
+
+    // =========================================
+    // PLATFORM ADMINISTRATORS
+    // =========================================
+
+    match /platformAdmins/{adminId} {
+
+      allow read: if signedIn()
+        && request.auth.uid == adminId;
+
+      // Administrators must be provisioned securely.
+      allow create, update, delete: if false;
+    }
+
+    // =========================================
+    // RESIDENCE VERIFICATION APPLICATIONS
+    // =========================================
+
+    match /verificationApplications/{applicationId} {
+
+      allow read: if isPlatformAdmin()
+        || (
+          signedIn()
+          && resource.data.applicantId == request.auth.uid
+        );
+
+      // Application submission and review use trusted functions.
+      allow create, update, delete: if false;
+    }
+
+    // =========================================
+    // RESIDENCES
+    // =========================================
+
+    match /residences/{residenceId} {
+
+      allow read: if isPlatformAdmin()
+        || activeMember(residenceId);
+
+      allow create, update, delete: if false;
+
+      // ---------------------------------------
+      // RESIDENCE BLOCKS
+      // ---------------------------------------
+
+      match /blocks/{blockId} {
+
+        allow read: if isPlatformAdmin()
+          || isHCMember(residenceId)
+          || isAssignedBlockLeader(residenceId, blockId);
+
+        // Block management uses trusted functions.
+        allow create, update, delete: if false;
+      }
+
+      // ---------------------------------------
+      // RESIDENCE MEMBERS
+      // ---------------------------------------
+
+      match /members/{memberId} {
+
+        allow read: if isPlatformAdmin()
+          || (
+            signedIn()
+            && request.auth.uid == memberId
+          )
+          || isHCMember(residenceId);
+
+        // Membership cannot be self-created or self-modified.
+        allow create, update, delete: if false;
+      }
+
+      // ---------------------------------------
+      // RESIDENCE INVITATIONS
+      // ---------------------------------------
+
+      match /invitations/{invitationId} {
+
+        allow read: if isPlatformAdmin()
+          || isHCMember(residenceId);
+
+        // Invitation lifecycle is controlled by functions.
+        allow create, update, delete: if false;
+      }
+
+      // ---------------------------------------
+      // MAINTENANCE REPORTS
+      // ---------------------------------------
+
+      match /reports/{reportId} {
+
+        allow read: if isPlatformAdmin()
+          || isHCMember(residenceId)
+          || isAssignedBlockLeader(
+            residenceId,
+            resource.data.blockId
+          );
+
+        // Report creation and status transitions use functions.
+        allow create, update, delete: if false;
+
+        // -------------------------------------
+        // REPORT ACTIVITY HISTORY
+        // -------------------------------------
+
+        match /updates/{updateId} {
+
+          allow read: if isPlatformAdmin()
+            || isHCMember(residenceId)
+            || isAssignedBlockLeader(
+              residenceId,
+              get(
+                /databases/$(database)/documents/residences/$(residenceId)/reports/$(reportId)
+              ).data.blockId
+            );
+
+          // Activity history is append-only.
+          allow create, update, delete: if false;
+        }
+      }
+    }
+
+    // =========================================
+    // NOTIFICATIONS
+    // =========================================
+
+    match /notifications/{notificationId} {
+
+      allow read: if isPlatformAdmin()
+        || (
+          signedIn()
+          && resource.data.recipientUserId == request.auth.uid
+        );
+
+      allow create: if false;
+
+      // Users may only mark their own notifications as read.
+      allow update: if signedIn()
+        && resource.data.recipientUserId == request.auth.uid
+        && request.resource.data.diff(resource.data)
+          .affectedKeys()
+          .hasOnly(["isRead", "readAt"])
+        && request.resource.data.isRead == true
+        && request.resource.data.readAt == request.time;
+
+      allow delete: if false;
+    }
+  }
+}

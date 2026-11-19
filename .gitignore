@@ -1,0 +1,50 @@
+
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+dist-ssr/
+functions/lib/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+
+# Firebase credentials
+*serviceAccount*.json
+*-firebase-adminsdk-*.json
+
+# Firebase local configuration and emulator data
+.firebase/
+firebase-export/
+firebase-export-*/
+emulator-data/
+.runtimeconfig.json
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Editor files
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+.vs/
+
+# Operating system files
+Thumbs.db
